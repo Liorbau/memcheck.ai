@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install system deps
+        run: sudo apt-get update && sudo apt-get install -y gcc make binutils
+
+      - name: Install Python deps
+        run: pip install -r requirements.txt flake8
+
+      - name: Syntax Check
+        run: python3 -m py_compile leak_analyzer.py
+
+      - name: Build shared library
+        run: make libmemtracker.so
+
+      - name: Compile example
+        run: make leaky_app
+
+      - name: Sanity test — LD_PRELOAD does not crash
+        run: |
+          LD_PRELOAD=./libmemtracker.so ./leaky_app 2>/dev/null
+          echo "LD_PRELOAD hook OK"
+
+      - name: Sanity test — leak detection
+        run: |
+          python leak_analyzer.py leaky_app 2>&1 | tee output.txt
+          grep -q "memory leak" output.txt
+          echo "Leak detection OK"
