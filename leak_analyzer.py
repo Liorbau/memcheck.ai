@@ -3,7 +3,6 @@
 import os
 import subprocess
 import sys
-import time
 
 import requests
 from dotenv import load_dotenv
@@ -57,8 +56,7 @@ def _build_prompt(leak_summaries, source_code=None):
         for i, (size, loc) in enumerate(leak_summaries)
     )
     prompt = (
-        "The following memory leaks were detected in a C program:\n"
-        f"{leak_list}\n\n"
+        "The following memory leaks were detected in a C program:\n" f"{leak_list}\n\n"
     )
     if source_code:
         prompt += f"Source code:\n```c\n{source_code}\n```\n\n"
@@ -70,21 +68,14 @@ def _build_prompt(leak_summaries, source_code=None):
 
 
 def _call_gemini(prompt):
-    """Send prompt to Google Gemini API."""
+    """Send prompt to Google Gemini API. Raises on any error — no retries."""
     headers = {"Content-Type": "application/json"}
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
 
-    for attempt in range(3):
-        response = requests.post(
-            GEMINI_URL, headers=headers, json=payload, timeout=15
-        )
-        if response.status_code == 429 and attempt < 2:
-            time.sleep(2 ** attempt)
-            continue
-        response.raise_for_status()
-        data = response.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    return None
+    response = requests.post(GEMINI_URL, headers=headers, json=payload, timeout=5)
+    response.raise_for_status()
+    data = response.json()
+    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
 
 
 def _call_ollama(prompt):
@@ -94,31 +85,36 @@ def _call_ollama(prompt):
         "prompt": prompt,
         "stream": False,
     }
-    response = requests.post(
-        f"{OLLAMA_URL}/api/generate", json=payload, timeout=120
-    )
+    response = requests.post(f"{OLLAMA_URL}/api/generate", json=payload, timeout=120)
     response.raise_for_status()
     return response.json()["response"].strip()
 
 
 def ask_ai(leak_summaries, source_code=None):
-    """Get AI fix suggestions. Uses Gemini if key is set, otherwise Ollama."""
+    """Get AI fix suggestions. Tries Gemini first, falls back to Ollama."""
     count = len(leak_summaries)
     prompt = _build_prompt(leak_summaries, source_code)
 
-    try:
-        if GEMINI_API_KEY:
+    # Try Gemini if configured
+    if GEMINI_API_KEY:
+        try:
             text = _call_gemini(prompt)
-        else:
-            text = _call_ollama(prompt)
+            if text:
+                return _parse_ai_response(text, count)
+        except requests.RequestException:
+            print(
+                "[Gemini API unavailable: Switching to "
+                f"Local LLM (Ollama — {OLLAMA_MODEL}) for analysis...]"
+            )
+
+    # Fallback (or primary if no Gemini key)
+    try:
+        text = _call_ollama(prompt)
         if text:
             return _parse_ai_response(text, count)
     except requests.RequestException as exc:
         err_msg = str(exc)
-        if GEMINI_API_KEY and GEMINI_API_KEY in err_msg:
-            err_msg = err_msg.replace(GEMINI_API_KEY, "***")
-        backend = "Gemini" if GEMINI_API_KEY else f"Ollama ({OLLAMA_MODEL})"
-        return {i: f"{backend} unavailable: {err_msg}" for i in range(count)}
+        return {i: f"AI unavailable: {err_msg}" for i in range(count)}
 
     return {i: "No suggestion" for i in range(count)}
 
@@ -257,4 +253,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
